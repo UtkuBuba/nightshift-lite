@@ -39,7 +39,7 @@ signup, no telemetry.
 
 Lite has 4 of the 20 shipping feature rows above (20%), by design: enough to never miss an outage on a small setup. Pro is for
 people running many nodes who want the failures that make no noise caught too.
-**Pro: $9/month for one server, $24/month for up to five.** → <https://nightshift-ops.ahmetutkubayri.workers.dev>
+**Pro: $9/month for one server, $24/month for up to five.** → <https://nightshift.bayrilabs.com>
 
 ## Install (2 minutes)
 

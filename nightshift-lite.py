@@ -9,7 +9,7 @@ sends a push notification through ntfy when a node goes wrong, and one more when
   nightshift-lite status                      # last result per node
   sudo nightshift-lite uninstall
 
-Lite watches up to 2 nodes. Nightshift Pro (closed source) adds the rest: https://nightshift-ops.ahmetutkubayri.workers.dev
+Lite watches up to 2 nodes. Nightshift Pro (closed source) adds the rest: https://nightshift.bayrilabs.com
 MIT License.
 """
 import argparse
@@ -25,7 +25,7 @@ __version__ = '0.1.0'
 MAX_NODES = 2
 CONFIG = os.environ.get('NIGHTSHIFT_LITE_CONFIG', '/etc/nightshift-lite.toml')
 STATE = os.environ.get('NIGHTSHIFT_LITE_STATE', '/var/lib/nightshift-lite/state.json')
-PRO_URL = 'https://nightshift-ops.ahmetutkubayri.workers.dev'
+PRO_URL = 'https://nightshift.bayrilabs.com'
 UA = 'nightshift-lite/' + __version__
 
 EXAMPLE_CONFIG = '''# Nightshift Lite configuration. Lite watches up to 2 nodes.
