@@ -4,7 +4,7 @@
 
 Compare a local Cosmos / CometBFT or EVM block height with a reference RPC on the same network. Get an ntfy notification when a node stops, stalls, falls behind or runs short of disk space. Watch up to two nodes with one Python file and a five-minute systemd timer. Free, MIT licensed, no account or usage tracking.
 
-[Try the incident demo](https://nightshift.bayrilabs.com/demo?src=github) · [Cosmos guide](https://nightshift.bayrilabs.com/guides/cosmos-height-lag) · [EVM guide](https://nightshift.bayrilabs.com/guides/evm-rpc-lag) · [Compare Pro](https://nightshift.bayrilabs.com/?src=github#pricing)
+[Try the incident demo](https://nightshift.bayrilabs.com/demo?src=github) · [Cosmos guide](https://nightshift.bayrilabs.com/guides/cosmos-height-lag?src=github) · [EVM guide](https://nightshift.bayrilabs.com/guides/evm-rpc-lag?src=github) · [Compare Pro](https://nightshift.bayrilabs.com/?src=github#pricing)
 
 ## Try it without root or a node
 
@@ -61,6 +61,8 @@ warn_pct = 90
 ![Example session](docs/demo.gif)
 
 ## When to upgrade
+
+Running three or more nodes on one Linux x86_64 host, or need a history of overnight incidents? [See a sample Pro report](https://nightshift.bayrilabs.com/demo?src=github#pro) or [request a 14-day monitoring trial](https://nightshift.bayrilabs.com/support?src=github#trial). One server, manual approval, no card or automatic renewal. Pro monitoring stops when the trial expires. Keep Lite running for up to two nodes and arrange coverage for any others.
 
 | Operation | Lite | Pro and Farm |
 |---|---|---|
