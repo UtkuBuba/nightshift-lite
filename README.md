@@ -1,116 +1,82 @@
 # Nightshift Lite
 
-[![tests](https://github.com/UtkuBuba/nightshift-lite/actions/workflows/test.yml/badge.svg)](https://github.com/UtkuBuba/nightshift-lite/actions/workflows/test.yml)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+**Your service is running. Is your node keeping up?**
 
-**Know when your node stops, falls behind or fills its disk, before the reward program notices.**
+Compare a local Cosmos / CometBFT or EVM block height with a reference RPC on the same network. Get an ntfy notification when a node stops, stalls, falls behind or runs short of disk space. Watch up to two nodes with one Python file and a five-minute systemd timer. Free, MIT licensed, no account or usage tracking.
 
-A single Python file (standard library only) and a systemd timer. Checks your node every few minutes and sends a push notification to your
-phone through [ntfy](https://ntfy.sh) when something goes wrong, and once more when it recovers. MIT licensed, no
-signup, no telemetry.
+[Try the incident demo](https://nightshift.bayrilabs.com/demo?src=github) · [Cosmos guide](https://nightshift.bayrilabs.com/guides/cosmos-height-lag) · [EVM guide](https://nightshift.bayrilabs.com/guides/evm-rpc-lag) · [Compare Pro](https://nightshift.bayrilabs.com/?src=github#pricing)
 
-![demo](docs/demo.gif)
+## Try it without root or a node
 
-## Lite or Pro?
+Download from [Releases](https://github.com/UtkuBuba/nightshift-lite/releases/latest). On Linux with Python 3.10+ and sha256sum, run the following in a new directory. The demo uses simulated heights, runs locally and sends nothing.
 
-| | Lite (this repo, free, MIT) | Pro (closed source, licensed) |
-|---|---|---|
-| Service / container is running (systemd, Docker) | ✅ | ✅ |
-| Block height is moving and not behind a public RPC (Cosmos/CometBFT, EVM) | ✅ | ✅ |
-| Disk full warning | ✅ | ✅ |
-| Push alerts to ntfy, plus one recovery message | ✅ | ✅ |
-| Alert only after 2 failed checks (no 3 a.m. flaps) | – | ✅ |
-| Substrate, Ethereum beacon, any JSON endpoint, any script (Nagios exit codes) | – | ✅ |
-| Validator checks: voting power, missed signatures in sampled blocks | – | ✅ |
-| Peers, catching-up, stall timer, CPU load | – | ✅ |
-| Telegram, Discord, webhook; several channels at once; quiet hours | – | ✅ |
-| Redaction: IPs and secrets never leave the server in an alert | – | ✅ |
-| Event history and `inbox`: a night of flaps folded into one line | – | ✅ |
-| **Selfcheck:** disabled timers, sandbox write failures, dead alert channels | – | ✅ |
-| **Crash-loop detection** for every systemd unit on the box | – | ✅ |
-| Dead-man's switch heartbeat (alert even if the whole server dies) | – | ✅ |
-| **Safe auto-update:** backup, node key must stay byte-identical, height must move, else rollback | – | ✅ |
-| **Startup tracking:** "healthy" means the height moves again after an update or reboot | – | ✅ |
-| **Planned night reboots** for kernel updates, never while a validator is busy, post-boot report | – | ✅ |
-| **Radar:** mandatory-upgrade deadlines for your chains, new testnets that fit your server | – | ✅ |
-| AI incident analysis with your own Anthropic API key | – | ✅ |
-| Several servers on one license (Farm) | – | ✅ |
-| Weekly report | – | coming |
+~~~
+curl -fsSLO https://github.com/UtkuBuba/nightshift-lite/releases/latest/download/nightshift-lite.py &&
+curl -fsSLO https://github.com/UtkuBuba/nightshift-lite/releases/latest/download/SHA256SUMS &&
+sha256sum -c SHA256SUMS &&
+python3 nightshift-lite.py demo
+~~~
 
-Lite has 4 of the 20 shipping feature rows above (20%), by design: enough to never miss an outage on a small setup. Pro is for
-people running many nodes who want the failures that make no noise caught too.
-**Pro: $9/month for one server, $24/month for up to five.** → <https://nightshift.bayrilabs.com>
+## Get your first alert
 
-## Install (2 minutes)
+Use a systemd host. Python 3.11+ includes TOML support. On Ubuntu with Python 3.10, install **python3-tomli** first. Subscribe to a long, random, private topic in the ntfy app. Anyone who knows a public topic can read its notifications. Review the script and confirm the checksum before installing.
 
-```bash
-curl -fsSLO https://github.com/UtkuBuba/nightshift-lite/releases/latest/download/nightshift-lite.py
-curl -fsSLO https://github.com/UtkuBuba/nightshift-lite/releases/latest/download/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS
-sudo python3 nightshift-lite.py install      # writes /etc/nightshift-lite.toml and a 5-minute systemd timer
-sudo nano /etc/nightshift-lite.toml          # your nodes and your ntfy topic
-nightshift-lite check --test                 # one check now + a test notification
-```
+~~~
+sudo python3 nightshift-lite.py install
+sudo nano /etc/nightshift-lite.toml
+sudo nightshift-lite check --test --enable
+sudo systemctl status nightshift-lite.timer
+~~~
 
-Needs Python 3.10+ (on 3.10 also `sudo apt install python3-tomli`). Install the [ntfy app](https://ntfy.sh) on your
-phone and subscribe to the topic you put in the config.
+Replace the example with your own service name and endpoints. Use only a service or container you actually run. Confirm the test on your phone. The timer starts on a new install only when the checks are healthy and ntfy accepts the test. For a test without enabling, omit **--enable**. If the check reports a problem, correct it and run again. A previously active timer stays active on upgrade.
 
-```toml
-ntfy_topic = "pick-a-long-random-topic-name"
+~~~toml
+ntfy_topic = "change-me-to-a-long-random-name"
 
 [[node]]
-name = "cosmos-testnet"
-service = "gaiad"                                    # systemd unit (or docker = "container-name")
+name = "cosmos"
+service = "gaiad"
 cosmos_rpc = "http://127.0.0.1:26657"
-reference_rpc = "https://rpc.example-public.net"     # alert if we fall more than max_lag blocks behind
+# reference_rpc = "https://your-trusted-same-chain-rpc.example"
 max_lag = 20
+stall_minutes = 10
 
-[[node]]
-name = "base-node"
-docker = "op-node"
-evm_rpc = "http://127.0.0.1:8545"
+# [[node]]
+# name = "execution"
+# docker = "geth"
+# evm_rpc = "http://127.0.0.1:8545"
 
 [disk]
-paths = ["/", "/var/lib"]
+paths = ["/"]
 warn_pct = 90
-```
+~~~
 
-## What it really caught
+## Understand the result
 
-Nightshift grew out of the scripts that watch my own small node farm. Things they caught that uptime checks didn't:
+- A failed send is saved locally and retried at the next check while the state still applies. A newer state supersedes an undelivered one. Notifications may duplicate if a delivery succeeds just before a crash.
+- Losing the reference RPC or disk measurement cannot clear an existing incident. A fresh reading is needed. A configured reference must be on the same chain.
+- Exit 0 means no observed problem. Exit 1 indicates an incident. Exit 2 indicates setup or delivery trouble. The server must be running to alert. Lite samples block height, not each validator signature.
+- Run **sudo nightshift-lite status** for the last snapshot or **sudo nightshift-lite uninstall** to remove the timer and program. Config and state stay on disk.
 
-- A service that restarted **25,895 times in 3 days**, silently. *(crash-loop detection, Pro)*
-- A validator client whose own watchdog restarted it mid-startup; a 7-minute start became **36 minutes**.
-  *(startup tracking, Pro)*
-- An auto-updater that **never applied an update for days** because colour codes broke its version parsing.
-  *(selfcheck, Pro)*
-- The monitoring itself paused for **2 days** with 22 urgent alerts waiting. *(selfcheck, Pro)*
+![Example session](docs/demo.gif)
 
-Write-up: [Five things that quietly broke while I ran a node farm unattended](https://dev.to/utkububa/five-things-that-quietly-broke-while-i-ran-a-node-farm-unattended-3dnl)
+## When to upgrade
 
-## How it compares
+| Operation | Lite | Pro and Farm |
+|---|---|---|
+| Local service, container, disk and block progress | Two nodes, Cosmos and EVM | Multiple nodes per licensed host, plus Substrate, beacon, HTTP and scripts |
+| Notifications | ntfy | ntfy, Telegram, Discord, webhook and local event history |
+| Monitor health | Local status | Selfcheck, systemd restart trends and external heartbeat option |
+| Operations | Manual | Optional release feed and separately enabled experimental maintenance |
 
-| | Nightshift Lite | Uptime Kuma | Prometheus + Grafana |
-|---|---|---|---|
-| Setup | one file, one timer | Docker app with a web UI | exporters, Prometheus, Grafana, Alertmanager |
-| Knows block height and lag behind a public RPC | ✅ | no (HTTP/TCP/keyword checks) | yes, with chain exporters and your own rules |
-| Runs on the node itself, no extra service | ✅ | separate service | separate stack |
-| Dashboards and history | – | ✅ | ✅ best in class |
+[Pro costs $9/month for one server. Farm costs $24/month for up to five.](https://nightshift.bayrilabs.com/?src=github#pricing) Both run locally on Linux x86_64. Paid builds validate a license. Optional network services and their data flows are described in the [privacy notes](https://nightshift.bayrilabs.com/privacy). Keep Lite until you have confirmed Pro delivery.
 
-Use Grafana if you want dashboards. Use Lite if you want your phone to buzz when the node is in trouble.
+[Uptime Kuma](https://github.com/louislam/uptime-kuma) offers dashboards and HTTP/JSON, Docker and push checks. Lite includes a local-versus-reference height comparison without a separate dashboard. If you need per-block validator participation, consider a dedicated consensus monitor alongside Lite.
 
-## Privacy
+## Privacy and help
 
-Lite sends nothing anywhere except the alerts you configure to your own ntfy topic. Alert texts contain the node
-name, its status and block heights; no IPs, no keys.
+Lite calls configured RPCs and sends configured alerts to ntfy. Use non-sensitive names. Notifications may include service names, disk paths and heights. Never put secrets into names. No information is sent to Nightshift by the Lite program.
 
-*Pro additionally contacts its license server at start and once a day. It sends only the license key, a hash of the
-machine id (never the hostname or IP), the number of configured nodes and the program version.*
+[Report a bug](https://github.com/UtkuBuba/nightshift-lite/issues) · [Discussion and setup help](https://github.com/UtkuBuba/nightshift-lite/discussions) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
-## Contributing
-
-Bug reports and chain requests are welcome in Issues. To add a height source for another chain, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-[MIT](LICENSE). Nightshift Pro is a separate, closed-source product.
+[Read the original incident write-up](https://dev.to/utkububa/five-things-that-quietly-broke-while-i-ran-a-node-farm-unattended-3dnl). These incidents came from the scripts that inspired Nightshift.

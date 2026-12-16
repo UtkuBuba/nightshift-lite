@@ -5,23 +5,27 @@ One file, Python 3.10+ standard library (plus `tomli` on Python 3.10). Runs from
 sends a push notification through ntfy when a node goes wrong, and one more when it recovers.
 
   sudo python3 nightshift-lite.py install     # copy to /usr/local/bin, write config + systemd timer
-  nightshift-lite check [--test]              # run the checks now (--test: also send a test notification)
-  nightshift-lite status                      # last result per node
+  sudo nightshift-lite check [--test]              # run the checks now (--test: also send a test notification)
+  sudo nightshift-lite status                      # last result per node
   sudo nightshift-lite uninstall
 
 Lite watches up to 2 nodes. Nightshift Pro (closed source) adds the rest: https://nightshift.bayrilabs.com
 MIT License.
 """
 import argparse
+import fcntl
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 import urllib.request
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'
 MAX_NODES = 2
 CONFIG = os.environ.get('NIGHTSHIFT_LITE_CONFIG', '/etc/nightshift-lite.toml')
 STATE = os.environ.get('NIGHTSHIFT_LITE_STATE', '/var/lib/nightshift-lite/state.json')
@@ -59,6 +63,11 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/nightshift-lite check --quiet
+SuccessExitStatus=1
+TimeoutStartSec=240
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
 '''
 
 TIMER_UNIT = '''[Unit]
@@ -114,8 +123,9 @@ def height(node, rpc):
     return cosmos_height(rpc) if node.get('cosmos_rpc') else evm_height(rpc)
 
 
-def check_node(node, prev, now, runner=run):
+def check_node(node, prev, now, runner=run, sample=None):
     """Returns (problem or None, info dict). One problem at a time, the most important first."""
+    sample = sample or height
     info = {}
     if node.get('service'):
         rc, out = runner(['systemctl', 'is-active', node['service']])
@@ -129,7 +139,7 @@ def check_node(node, prev, now, runner=run):
     if not rpc:
         return None, info
     try:
-        h = height(node, rpc)
+        h = sample(node, rpc)
     except Exception as e:  # noqa: BLE001 - any RPC failure is a problem worth an alert
         return 'RPC not answering (%s)' % type(e).__name__, info
     info['height'] = h
@@ -142,13 +152,14 @@ def check_node(node, prev, now, runner=run):
         return 'height stuck at %d for %d min' % (h, (now - info['since']) // 60), info
     if node.get('reference_rpc'):
         try:
-            ref = height(node, node['reference_rpc'])
+            ref = sample(node, node['reference_rpc'])
             info['reference'] = ref
             lag = ref - h
             if lag > int(node.get('max_lag', 20)):
                 return '%d blocks behind the reference RPC (%d vs %d)' % (lag, h, ref), info
-        except Exception:  # noqa: BLE001 - the public RPC being down is not our node's problem
-            pass
+        except Exception:  # an unavailable comparison is neither success nor evidence of lag
+            info['unknown'] = 'reference RPC unavailable'
+            return prev.get('problem') or info['unknown'], info
     return None, info
 
 
@@ -159,6 +170,10 @@ def disk_problems(cfg):
         try:
             u = shutil.disk_usage(p)
         except OSError:
+            out['disk ' + p] = 'disk %s measurement unavailable' % p
+            continue
+        if u.total <= 0:
+            out['disk ' + p] = 'disk %s measurement unavailable' % p
             continue
         pct = 100.0 * u.used / u.total
         if pct >= float(d.get('warn_pct', 90)):
@@ -171,7 +186,7 @@ def notify(cfg, title, body, priority=4, post=None):
     if not topic or topic.startswith('change-me'):
         print('ntfy_topic is not set; not sending: %s' % title, file=sys.stderr)
         return False
-    url = cfg.get('ntfy_server', 'https://ntfy.sh').rstrip('/') + '/' + topic
+    url = cfg.get('ntfy_server', 'https://ntfy.sh').rstrip('/') + '/' + urllib.parse.quote(topic, safe='')
     req = urllib.request.Request(url, data=body.encode(), method='POST',
                                  headers={'Title': title.encode('ascii', 'replace').decode(), 'Priority': str(priority),
                                           'User-Agent': UA})
@@ -179,61 +194,164 @@ def notify(cfg, title, body, priority=4, post=None):
         (post or urllib.request.urlopen)(req, timeout=10).close()
         return True
     except Exception as e:  # noqa: BLE001
-        print('ntfy delivery failed: %s' % e, file=sys.stderr)
+        print('ntfy delivery failed: %s' % type(e).__name__, file=sys.stderr)
         return False
 
 
 def load_state():
     try:
         with open(STATE) as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
+            value = json.load(fh)
+            if not isinstance(value, dict) or not all(isinstance(row, dict) for row in value.values()):
+                raise ValueError('invalid saved state')
+            return value
+    except FileNotFoundError:
         return {}
 
 
 def save_state(st):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = STATE + '.tmp'
-    with open(tmp, 'w') as fh:
-        json.dump(st, fh)
-    os.replace(tmp, STATE)
+    directory = os.path.dirname(os.path.abspath(STATE))
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, 'w') as fh:
+            json.dump(st, fh)
+        os.replace(tmp, STATE)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def validate(cfg):
+    nodes = cfg.get('node', [])
+    if not isinstance(nodes, list):
+        raise ValueError('use [[node]] tables')
+    names = set()
+    for n in nodes[:MAX_NODES]:
+        if not isinstance(n, dict):
+            raise ValueError('invalid [[node]]')
+        name = n.get('name')
+        if not isinstance(name, str) or not name.strip() or name.startswith('disk ') or name in names:
+            raise ValueError('give each node a unique name without the "disk " prefix')
+        names.add(name)
+        if not any(n.get(k) for k in ('cosmos_rpc', 'evm_rpc', 'service', 'docker')):
+            raise ValueError('configure a service, container, or RPC for each node')
+        if n.get('cosmos_rpc') and n.get('evm_rpc'):
+            raise ValueError('use only one RPC type per node')
+        if n.get('reference_rpc') and not (n.get('cosmos_rpc') or n.get('evm_rpc')):
+            raise ValueError('reference_rpc requires a local RPC')
+        for k in ('service', 'docker'):
+            if k in n and (not isinstance(n[k], str) or not n[k] or n[k].startswith('-')):
+                raise ValueError('invalid service or container name')
+        for k in ('max_lag', 'stall_minutes'):
+            if k in n and (type(n[k]) not in (int, float) or not math.isfinite(n[k]) or n[k] < 0):
+                raise ValueError('invalid ' + k)
+    disk = cfg.get('disk', {})
+    if not isinstance(disk, dict) or not isinstance(disk.get('paths', []), list) or not all(
+            isinstance(path, str) and path.startswith('/') for path in disk.get('paths', [])):
+        raise ValueError('disk.paths must be a list of absolute paths')
+    if not 0 <= float(disk.get('warn_pct', 90)) <= 100:
+        raise ValueError('disk.warn_pct must be between 0 and 100')
+    if not isinstance(cfg.get('ntfy_topic', ''), str):
+        raise ValueError('ntfy_topic must be text')
+    for url in [cfg.get('ntfy_server', 'https://ntfy.sh')] + [
+            n[k] for n in nodes[:MAX_NODES] for k in ('cosmos_rpc','evm_rpc','reference_rpc') if k in n]:
+        if not isinstance(url, str) or urllib.parse.urlsplit(url).scheme not in ('http', 'https') or not urllib.parse.urlsplit(url).hostname:
+            raise ValueError('expected http(s) URL')
 
 
 def cmd_check(cfg, args, runner=run, post=None, now=None):
-    now = now or time.time()
+    os.makedirs(os.path.dirname(os.path.abspath(STATE)), mode=0o700, exist_ok=True)
+    with open(STATE + '.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('another check is running', file=sys.stderr)
+            return 2
+        return _check(cfg, args, runner, post, time.time() if now is None else now)
+
+
+def _check(cfg, args, runner, post, now):
     st = load_state()
     nodes = cfg.get('node') or []
     if len(nodes) > MAX_NODES:
-        print('Lite watches the first %d of %d nodes. More nodes, validator checks, selfcheck and safe updates: '
-              'Nightshift Pro, %s' % (MAX_NODES, len(nodes), PRO_URL), file=sys.stderr)
+        print('Lite watches the first %d of %d nodes. For more nodes try Pro: %s'
+              % (MAX_NODES, len(nodes), PRO_URL), file=sys.stderr)
     results = {}
-    for node in nodes[:MAX_NODES]:
-        name = node.get('name', 'node')
+    pending = False
+
+    def observe(name, problem, info, disk=False):
+        nonlocal pending
         prev = st.get(name, {})
-        problem, info = check_node(node, prev, now, runner)
         results[name] = problem
-        if problem and not prev.get('problem'):
-            notify(cfg, '%s: problem' % name, problem, 5, post)
-        elif not problem and prev.get('problem'):
-            notify(cfg, '%s: recovered' % name, 'was: %s' % prev['problem'], 3, post)
-        st[name] = dict(info, problem=problem, checked=now)
-    for key, problem in disk_problems(cfg).items():
-        results[key] = problem
-        if not (st.get(key) or {}).get('problem'):
-            notify(cfg, problem, 'Free some space before the node stops.', 4, post)
-        st[key] = {'problem': problem, 'checked': now}
-    for key in [k for k in st if k.startswith('disk ') and k not in results]:
-        notify(cfg, '%s: recovered' % key, 'back under the threshold', 3, post)
-        del st[key]
+        if bool(problem) != bool(prev.get('problem')):
+            if problem:
+                msg = [problem if disk else name + ': problem',
+                       'Check disk capacity and mount status.' if disk else problem, 5]
+            else:
+                msg = [name + ': recovered', 'was: %s' % prev['problem'], 3]
+        else:
+            msg = prev.get('pending')
+        # A newer state supersedes an undelivered one. Avoid sending stale failures after recovery.
+        row = dict(info, problem=problem, checked=now)
+        if msg:
+            row['pending'] = msg
+            st[name] = row
+            save_state(st)
+            if notify(cfg, *msg, post=post):
+                del row['pending']
+            else:
+                pending = True
+        st[name] = row
+
+    for node in nodes[:MAX_NODES]:
+        name = node['name']
+        problem, info = check_node(node, st.get(name, {}), now, runner)
+        observe(name, problem, info)
+    problems = disk_problems(cfg)
+    for path in (cfg.get('disk') or {}).get('paths', ['/']):
+        key = 'disk ' + path
+        if key in problems or key in st:
+            observe(key, problems.get(key), {}, disk=True)
+    # Removing a target from the config is not a recovery.
+    st = {k:v for k,v in st.items() if k in results}
     save_state(st)
     if args.test:
-        notify(cfg, 'Nightshift Lite test', 'If you can read this, alerts reach your phone.', 3, post)
+        ok = notify(cfg, 'Nightshift Lite test', 'Confirm this alert on your phone.', 3, post)
+        pending = pending or not ok
+        if not args.quiet:
+            print('ntfy accepted the test. Confirm it on your phone.' if ok else 'TEST FAILED: ntfy did not accept the alert.')
+        if not nodes:
+            print('add at least one [[node]] before starting monitoring', file=sys.stderr)
+            return 2
     if not args.quiet:
         for name, problem in results.items():
-            h = (st.get(name) or {}).get('height')
-            print('%-24s %-8s %s' % (name[:24], 'PROBLEM' if problem else 'OK',
-                                     problem or ('height %d' % h if h is not None else '')))
+            row = st[name]
+            h = row.get('height')
+            print('%-24s %-8s %s' % (name[:24], 'UNKNOWN' if row.get('unknown') else 'PROBLEM' if problem else 'OK',
+                                     row.get('unknown') or problem or ('height %d' % h if h is not None else '')))
+    if pending:
+        return 2
     return 1 if any(results.values()) else 0
+
+
+def demo():
+    """Exercise the actual lag check with sample numbers, no network or disk state."""
+    print('Simulated incident | no network calls or system changes')
+    target = {'cosmos_rpc': 'local', 'reference_rpc': 'network', 'max_lag': 20}
+    prev = {}
+    for minute, local, ref in [(0, 100, 101), (5, 101, 135), (10, 102, None), (15, 140, 141)]:
+        def read(node, rpc):
+            if rpc == 'local':
+                return local
+            if ref is None:
+                raise TimeoutError
+            return ref
+        problem, info = check_node(target, prev, minute * 60, sample=read)
+        state = 'UNKNOWN' if 'unknown' in info else 'ALERT' if problem else 'RECOVERED' if prev.get('problem') else 'OK'
+        print('+%02dm  %-10s %s' % (minute, state, info.get('unknown') or problem or 'height %d' % local))
+        prev = dict(info, problem=problem)
+    return 0
 
 
 def cmd_status():
@@ -265,9 +383,10 @@ def cmd_install(root=''):
         with open(os.path.join(units, name), 'w') as fh:
             fh.write(text)
     if not root:
-        run(['systemctl', 'daemon-reload'])
-        run(['systemctl', 'enable', '--now', 'nightshift-lite.timer'])
-    print('installed. Next: edit %s, then run: nightshift-lite check --test' % CONFIG)
+        if run(['systemctl', 'daemon-reload'])[0]:
+            sys.exit('systemd reload failed')
+    print('Installed. Edit %s, then run: sudo nightshift-lite check --test --enable' % CONFIG)
+    print('New installations start monitoring only after the test succeeds.')
     return 0
 
 
@@ -292,18 +411,43 @@ def main(argv=None):
     sub = p.add_subparsers(dest='cmd', required=True)
     c = sub.add_parser('check', help='run the checks now')
     c.add_argument('--test', action='store_true', help='also send a test notification')
+    c.add_argument('--enable', action='store_true', help='enable the timer only after a successful --test')
     c.add_argument('--quiet', action='store_true')
+    sub.add_parser('demo', help='simulate a lag incident offline without installing')
     sub.add_parser('status', help='last result per node')
     sub.add_parser('install', help='install to /usr/local/bin with a 5-minute systemd timer (root)')
     sub.add_parser('uninstall', help='remove the program and the timer (root)')
     args = p.parse_args(argv)
+    if args.cmd == 'demo':
+        return demo()
     if args.cmd == 'install':
         return cmd_install()
     if args.cmd == 'uninstall':
         return cmd_uninstall()
     if args.cmd == 'status':
-        return cmd_status()
-    return cmd_check(load_toml(CONFIG), args)
+        try:
+            return cmd_status()
+        except (OSError, ValueError):
+            sys.exit('Cannot read state. Try sudo and check the state file.')
+    if args.enable and not args.test:
+        p.error('--enable requires --test')
+    try:
+        cfg = load_toml(CONFIG)
+        validate(cfg)
+        code = cmd_check(cfg, args)
+    except PermissionError:
+        print('cannot read config or write state. Run with sudo.', file=sys.stderr)
+        return 2
+    except (OSError, ValueError, TypeError) as exc:
+        print('check configuration and state: %s' % exc, file=sys.stderr)
+        return 2
+    if args.enable and not code:
+        if CONFIG != '/etc/nightshift-lite.toml' or STATE != '/var/lib/nightshift-lite/state.json':
+            sys.exit('the installed timer requires default config and state paths')
+        if run(['systemctl', 'enable', '--now', 'nightshift-lite.timer'])[0]:
+            sys.exit('timer could not be enabled. Check systemd.')
+        print('Monitoring enabled. Check status with sudo nightshift-lite status')
+    return code
 
 
 if __name__ == '__main__':

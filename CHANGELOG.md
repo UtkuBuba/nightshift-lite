@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 (2026-12-16)
+
+- Persist undelivered notifications and retry on the next timer tick.
+- Require fresh measurements before reporting recovery.
+- Validate configuration and return a failure for undelivered test alerts.
+- Start new timers after a successful check --test --enable.
+- Add an offline incident demo, private state files and a single-run lock.
+
 ## 0.1.0 (2026-12-07)
 
 First public release.
